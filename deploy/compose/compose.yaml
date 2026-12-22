@@ -1,0 +1,118 @@
+# Local / single-VM deployment of the whole offering with podman-compose or
+# docker compose. Every orchestrator service runs as its own container; the
+# scheduler, liaison and reporter run 2 replicas each to show leader election.
+#
+#   cp .env.example .env    # then fill in the values (see README)
+#   podman-compose up -d --build
+#   ./bootstrap-center.sh local   # creates a monitoring center, prints its key
+#
+# UI: http://localhost:8088   Liaison (workers): https://localhost:8443 and :8444
+x-orch: &orch
+  build: ../../orchestrator
+  image: synmon-orchestrator:dev
+  restart: unless-stopped
+  depends_on: [postgres]
+  environment: &orch-env
+    SYNMON_DATABASE_URL: postgres://synmon:${POSTGRES_PASSWORD}@postgres:5432/synmon?sslmode=disable
+    SYNMON_MASTER_KEY: ${SYNMON_MASTER_KEY}
+    SYNMON_ADMIN_TOKEN: ${SYNMON_ADMIN_TOKEN}
+    SYNMON_INTERNAL_TOKEN: ${SYNMON_INTERNAL_TOKEN}
+    SYNMON_SECRETS_URL: http://synmon-secrets:8080
+    SYNMON_SITE: primary
+    SYNMON_CONFIG_VERSION: "2"   # config format; release n accepts n and n-1 (docs/VERSIONING.md)
+    SYNMON_SELF_RESOURCE_KIND: vm
+    VAULT_ADDR: ${VAULT_ADDR:-}
+    VAULT_TOKEN: ${VAULT_TOKEN:-}
+
+services:
+  postgres:
+    image: docker.io/library/postgres:16
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: synmon
+      POSTGRES_USER: synmon
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U synmon"]
+      interval: 5s
+
+  synmon-api:
+    <<: *orch
+    command: ["api"]
+
+  synmon-secrets:
+    <<: *orch
+    command: ["secrets"]
+
+  synmon-cost:
+    <<: *orch
+    command: ["cost"]
+    environment:
+      <<: *orch-env
+      SYNMON_PRICING_FILE: /config/pricing.json
+    volumes: [../../config:/config:ro,Z]
+
+  synmon-scheduler:
+    <<: *orch
+    command: ["scheduler"]
+    deploy: { replicas: 2 }
+
+  synmon-reporter:
+    <<: *orch
+    command: ["reporter"]
+    deploy: { replicas: 2 }
+    environment:
+      <<: *orch-env
+      SYNMON_FILE_SINK_DIR: /metrics-debug
+    volumes: [metrics-debug:/metrics-debug]
+
+  # The liaison manager is leader-elected. Each instance gets its own address;
+  # workers list all of them (and the DR site's) and use whichever is active.
+  synmon-liaison-a: &liaison
+    <<: *orch
+    command: ["liaison"]
+    environment:
+      <<: *orch-env
+      SYNMON_TLS_CERT: /certs/liaison.crt
+      SYNMON_TLS_KEY: /certs/liaison.key
+      SYNMON_CLIENT_CA: /certs/ca.crt
+      SYNMON_REQUIRE_CLIENT_CERT: "true"
+    volumes: [./certs:/certs:ro,Z]
+    ports: ["8443:8080"]
+
+  synmon-liaison-b:
+    <<: *liaison
+    ports: ["8444:8080"]
+
+  ui:
+    build: ../../ui
+    restart: unless-stopped
+    environment:
+      API_URL: http://synmon-api:8080
+      SECRETS_URL: http://synmon-secrets:8080
+      COST_URL: http://synmon-cost:8080
+    ports: ["8088:8080"]
+
+  # A monitoring center running next to the orchestrator (for trying it out).
+  # Real centers run in other data centers: see deploy/podman and deploy/openshift.
+  worker:
+    build: ../../monitoring-center
+    image: synmon-monitoring-center:dev
+    restart: unless-stopped
+    profiles: [center]
+    deploy: { replicas: 2 }
+    environment:
+      SYNMON_CENTER: ${CENTER_NAME:-local}
+      SYNMON_CONTROLLERS: https://synmon-liaison-a:8080,https://synmon-liaison-b:8080
+      SYNMON_SHARED_KEY: ${CENTER_SHARED_KEY}
+      SYNMON_TLS_CERT: /certs/center-${CENTER_NAME:-local}.crt
+      SYNMON_TLS_KEY: /certs/center-${CENTER_NAME:-local}.key
+      SYNMON_CA: /certs/ca.crt
+      SYNMON_CAPACITY: "4"
+      SYNMON_CONFIG_VERSION: "2"
+    volumes: [./certs:/certs:ro,Z]
+
+volumes:
+  pgdata:
+  metrics-debug:

@@ -1,0 +1,26 @@
+# UI + management API: edge TLS at the router.
+apiVersion: route.openshift.io/v1
+kind: Route
+metadata:
+  name: synmon-ui
+  annotations: {haproxy.router.openshift.io/hsts_header: "max-age=31536000"}
+spec:
+  to: {kind: Service, name: synmon-ui}
+  tls: {termination: edge, insecureEdgeTerminationPolicy: Redirect}
+---
+# Liaison instances: passthrough so the pod terminates TLS and verifies the
+# monitoring center's client certificate (mTLS). One Route per instance; workers
+# list every instance of both sites in SYNMON_CONTROLLERS.
+apiVersion: route.openshift.io/v1
+kind: Route
+metadata: {name: synmon-liaison-a}
+spec:
+  to: {kind: Service, name: synmon-liaison-a}
+  tls: {termination: passthrough}
+---
+apiVersion: route.openshift.io/v1
+kind: Route
+metadata: {name: synmon-liaison-b}
+spec:
+  to: {kind: Service, name: synmon-liaison-b}
+  tls: {termination: passthrough}

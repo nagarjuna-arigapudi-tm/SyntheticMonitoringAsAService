@@ -1,0 +1,69 @@
+# Static monitoring center for EKS / GKE / AKS, for teams that do not let the
+# orchestrator deploy (otherwise use POST /v1/onboard or POST /v1/deploy/package,
+# which render the same objects with the key and client certificate filled in).
+#
+#   kubectl create namespace synmon-center-dublin
+#   kubectl label namespace synmon-center-dublin pod-security.kubernetes.io/enforce=restricted
+#   kubectl -n synmon-center-dublin create secret generic synmon-center \
+#     --from-literal=SYNMON_SHARED_KEY=<key> --from-file=tls.crt --from-file=tls.key
+#   kubectl apply -k deploy/kubernetes/monitoring-center
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: synmon-center-dublin
+resources:
+  - ../../openshift/monitoring-center
+  - networkpolicy.yaml
+configMapGenerator:
+  - name: synmon-center
+    behavior: replace
+    literals:
+      - SYNMON_CONFIG_VERSION=2
+      - SYNMON_CENTER=dublin
+      - SYNMON_CONTROLLERS=https://liaison-a.synmon.example.com,https://liaison-b.synmon.example.com
+      - SYNMON_CAPACITY=4
+      - SYNMON_KINDS=api,ui
+      - SYNMON_RESOURCE_KIND=eks          # gke | aks
+      - SYNMON_RESOURCE={"cpu":1,"memoryGiB":2,"replicas":1}
+      - SYNMON_BLOCK_METADATA=true
+generatorOptions:
+  disableNameSuffixHash: true
+images:
+  - name: synmon-monitoring-center
+    newName: 111122223333.dkr.ecr.eu-west-1.amazonaws.com/synmon/monitoring-center
+    newTag: 0.3.0
+patches:
+  # Plain Kubernetes: numeric non-root user (the image runs as uid 10001),
+  # read-only root filesystem with a writable /tmp, no API token.
+  - target: {kind: Deployment, name: synmon-worker}
+    patch: |-
+      - op: add
+        path: /spec/template/spec/securityContext/runAsUser
+        value: 10001
+      - op: add
+        path: /spec/template/spec/securityContext/runAsGroup
+        value: 10001
+      - op: add
+        path: /spec/template/spec/securityContext/fsGroup
+        value: 10001
+      - op: add
+        path: /spec/template/spec/automountServiceAccountToken
+        value: false
+      - op: add
+        path: /spec/template/spec/containers/0/securityContext/readOnlyRootFilesystem
+        value: true
+      - op: add
+        path: /spec/template/spec/containers/0/securityContext/runAsNonRoot
+        value: true
+      - op: add
+        path: /spec/template/spec/containers/0/env/-
+        value: {name: HOME, value: /tmp}
+      - op: add
+        path: /spec/template/spec/containers/0/volumeMounts/-
+        value: {name: tmp, mountPath: /tmp}
+      - op: add
+        path: /spec/template/spec/volumes/-
+        value: {name: tmp, emptyDir: {sizeLimit: 1Gi}}
+      - op: add
+        path: /spec/template/spec/topologySpreadConstraints
+        value:
+          - {maxSkew: 1, topologyKey: topology.kubernetes.io/zone, whenUnsatisfiable: ScheduleAnyway, labelSelector: {matchLabels: {app.kubernetes.io/name: synmon-worker}}}

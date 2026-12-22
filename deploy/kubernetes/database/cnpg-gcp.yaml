@@ -1,0 +1,20 @@
+# Self-managed PostgreSQL on GKE with CloudNativePG, WAL archived to Cloud
+# Storage with Workload Identity. Prefer Cloud SQL / AlloyDB with IAM auth
+# (SYNMON_DB_AUTH=gcp-iam) unless you must run the database yourself.
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata: {name: synmon-db}
+spec:
+  instances: 3
+  minSyncReplicas: 1
+  maxSyncReplicas: 1
+  storage: {size: 20Gi, storageClass: premium-rwo}
+  serviceAccountTemplate:
+    metadata:
+      annotations: {iam.gke.io/gcp-service-account: synmon-db-backup@synmon-prod.iam.gserviceaccount.com}
+  bootstrap: {initdb: {database: synmon, owner: synmon}}
+  backup:
+    retentionPolicy: 14d
+    barmanObjectStore:
+      destinationPath: gs://synmon-db-wal-europe-west4/
+      googleCredentials: {gkeEnvironment: true}

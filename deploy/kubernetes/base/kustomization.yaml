@@ -1,0 +1,88 @@
+# synmon-aas orchestrator on plain Kubernetes (EKS / GKE / AKS). Reuses the
+# OpenShift base and replaces what is OpenShift-specific:
+#   - Routes            -> Ingress for the UI (class set per cloud) and one
+#                          L4 LoadBalancer Service per liaison instance, so the
+#                          pod still terminates TLS and checks the center's
+#                          client certificate (mTLS passthrough)
+#   - router / monitoring NetworkPolicies -> Kubernetes equivalents
+#   - every orchestrator pod runs as a dedicated ServiceAccount, which each
+#     cloud overlay maps to a cloud identity (IRSA / EKS Pod Identity, GKE
+#     Workload Identity, Azure Workload Identity): no cloud keys in the cluster
+# Do not apply the base directly; use overlays/aws, overlays/gcp or overlays/azure.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../../openshift/base
+  - serviceaccounts.yaml
+  - ingress.yaml
+  - liaison-loadbalancers.yaml
+  - networkpolicy.yaml
+  - namespace.yaml        # "synmon", Pod Security restricted
+configMapGenerator:
+  - name: synmon-config
+    behavior: merge
+    literals:
+      - SYNMON_REQUIRE_CLIENT_CERT=true
+      - SYNMON_CLOUD_SECRETS=true
+      - SYNMON_DEPLOY_ENABLED=true
+patches:
+  # OpenShift-only objects.
+  - patch: |-
+      $patch: delete
+      apiVersion: route.openshift.io/v1
+      kind: Route
+      metadata: {name: synmon-ui}
+  - patch: |-
+      $patch: delete
+      apiVersion: route.openshift.io/v1
+      kind: Route
+      metadata: {name: synmon-liaison-a}
+  - patch: |-
+      $patch: delete
+      apiVersion: route.openshift.io/v1
+      kind: Route
+      metadata: {name: synmon-liaison-b}
+  - patch: |-
+      $patch: delete
+      apiVersion: networking.k8s.io/v1
+      kind: NetworkPolicy
+      metadata: {name: synmon-allow-router}
+  - patch: |-
+      $patch: delete
+      apiVersion: networking.k8s.io/v1
+      kind: NetworkPolicy
+      metadata: {name: synmon-allow-monitoring}
+  # Orchestrator services run as synmon-orchestrator; the api service (which
+  # also deploys to clusters and signs center certificates) as synmon-api.
+  - target: {kind: Deployment, labelSelector: "synmon/service"}
+    patch: |-
+      - op: add
+        path: /spec/template/spec/serviceAccountName
+        value: synmon-orchestrator
+  - target: {kind: Deployment, name: synmon-api}
+    patch: |-
+      - op: replace
+        path: /spec/template/spec/serviceAccountName
+        value: synmon-api
+  # Center CA for onboarding (create the secret with `synmon ca-init`, or sync
+  # it from the cloud secret store with the External Secrets Operator).
+  - target: {kind: Deployment, name: synmon-api}
+    patch: |-
+      - op: add
+        path: /spec/template/spec/volumes/-
+        value: {name: center-ca, secret: {secretName: synmon-center-ca, defaultMode: 0400, optional: true}}
+      - op: add
+        path: /spec/template/spec/containers/0/volumeMounts/-
+        value: {name: center-ca, mountPath: /center-ca, readOnly: true}
+      - op: add
+        path: /spec/template/spec/containers/0/env/-
+        value: {name: SYNMON_CENTER_CA_CERT, value: /center-ca/tls.crt}
+      - op: add
+        path: /spec/template/spec/containers/0/env/-
+        value: {name: SYNMON_CENTER_CA_KEY, value: /center-ca/tls.key}
+  # The liaison trusts the center CA (OpenShift used a ConfigMap synmon-client-ca).
+  - target: {kind: Deployment, name: synmon-liaison-.*}
+    patch: |-
+      - op: replace
+        path: /spec/template/spec/volumes/1
+        value: {name: client-ca, secret: {secretName: synmon-center-ca, items: [{key: tls.crt, path: ca.crt}]}}

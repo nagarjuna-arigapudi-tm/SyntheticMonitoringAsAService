@@ -1,0 +1,20 @@
+# Example persistence for the orchestrator using the CloudNativePG operator.
+# Primary site: 3-instance cluster (synchronous replica in-site) that also
+# streams WAL to object storage for the DR site.
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata: {name: synmon-db}
+spec:
+  instances: 3
+  minSyncReplicas: 1
+  maxSyncReplicas: 1
+  storage: {size: 20Gi, storageClass: ssd}
+  bootstrap: {initdb: {database: synmon, owner: synmon}}
+  backup:
+    barmanObjectStore:
+      destinationPath: s3://synmon-db-wal/
+      s3Credentials:
+        accessKeyId: {name: synmon-db-s3, key: ACCESS_KEY_ID}
+        secretAccessKey: {name: synmon-db-s3, key: SECRET_ACCESS_KEY}
+    retentionPolicy: 14d
+  replica: {enabled: false}

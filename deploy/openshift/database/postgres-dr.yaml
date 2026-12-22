@@ -1,0 +1,19 @@
+# DR (COB) site: a replica cluster that follows the primary from the WAL
+# archive. During a site failover, promote it (set spec.replica.enabled=false
+# or `kubectl cnpg promote`) and the DR orchestrator services take the leases.
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata: {name: synmon-db}
+spec:
+  instances: 2
+  storage: {size: 20Gi, storageClass: ssd}
+  bootstrap: {recovery: {source: synmon-db-primary}}
+  replica: {enabled: true, source: synmon-db-primary}
+  externalClusters:
+    - name: synmon-db-primary
+      barmanObjectStore:
+        destinationPath: s3://synmon-db-wal/
+        serverName: synmon-db
+        s3Credentials:
+          accessKeyId: {name: synmon-db-s3, key: ACCESS_KEY_ID}
+          secretAccessKey: {name: synmon-db-s3, key: SECRET_ACCESS_KEY}

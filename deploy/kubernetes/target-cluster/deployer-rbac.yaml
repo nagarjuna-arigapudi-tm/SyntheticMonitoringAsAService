@@ -1,0 +1,90 @@
+# Apply to every cluster that receives monitoring centers (EKS / GKE / AKS /
+# other). Grants the synmon deployer exactly what a center package needs.
+#
+# Who is "synmon-deployers"?
+#   EKS: an access entry for the synmon-api IAM role (or the role it assumes):
+#        aws eks create-access-entry --cluster-name <c> --principal-arn <role> --kubernetes-groups synmon-deployers
+#   GKE: bind the Google service account instead of the group:
+#        subjects: [{kind: User, name: synmon-api@<project>.iam.gserviceaccount.com}]
+#        (+ roles/container.clusterViewer on the project so it can call clusters.get)
+#   AKS (Entra ID + Kubernetes RBAC): subjects: [{kind: Group, name: <Entra group object id>}]
+#        with the synmon-api managed identity in that group (+ "Azure Kubernetes
+#        Service Cluster User Role" on the cluster so it can list user credentials)
+#   other: a ServiceAccount token (see the kubernetes-token section at the end)
+#
+# The deployer creates one namespace per center (synmon-center-<name>), so it
+# needs these verbs cluster-wide. For a tighter set-up pre-create the namespace,
+# use the namespaced Role below instead and set options.namespace in synmon.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: synmon-deployer
+  labels: {app.kubernetes.io/part-of: synmon-aas}
+rules:
+  - apiGroups: [""]
+    resources: [namespaces]
+    verbs: [get, create, patch, delete]
+  - apiGroups: [""]
+    resources: [serviceaccounts, configmaps, secrets]
+    verbs: [get, create, patch, delete]
+  - apiGroups: [apps]
+    resources: [deployments]
+    verbs: [get, create, patch, delete]
+  - apiGroups: [policy]
+    resources: [poddisruptionbudgets]
+    verbs: [get, create, patch, delete]
+  - apiGroups: [networking.k8s.io]
+    resources: [networkpolicies]
+    verbs: [get, create, patch, delete]
+  - apiGroups: [autoscaling]
+    resources: [horizontalpodautoscalers]
+    verbs: [get, create, patch, delete]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: synmon-deployer
+  labels: {app.kubernetes.io/part-of: synmon-aas}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: synmon-deployer}
+subjects:
+  - {apiGroup: rbac.authorization.k8s.io, kind: Group, name: synmon-deployers}
+---
+# Tighter alternative: one pre-created namespace per center.
+# kubectl create namespace synmon-center-frankfurt
+# kubectl label namespace synmon-center-frankfurt pod-security.kubernetes.io/enforce=restricted
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: synmon-deployer
+  namespace: synmon-center-frankfurt
+rules:
+  - apiGroups: ["", apps, policy, networking.k8s.io, autoscaling]
+    resources: [serviceaccounts, configmaps, secrets, deployments, poddisruptionbudgets, networkpolicies, horizontalpodautoscalers]
+    verbs: [get, create, patch, delete]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: synmon-deployer
+  namespace: synmon-center-frankfurt
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: synmon-deployer}
+subjects:
+  - {apiGroup: rbac.authorization.k8s.io, kind: Group, name: synmon-deployers}
+---
+# kubernetes-token: for clusters without cloud identity federation, a
+# ServiceAccount whose token goes into a synmon secret (provider "kubernetes").
+#   kubectl -n synmon-system create token synmon-deployer --duration=720h
+apiVersion: v1
+kind: Namespace
+metadata: {name: synmon-system, labels: {pod-security.kubernetes.io/enforce: restricted}}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: synmon-deployer, namespace: synmon-system}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata: {name: synmon-deployer-sa}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: synmon-deployer}
+subjects:
+  - {kind: ServiceAccount, name: synmon-deployer, namespace: synmon-system}

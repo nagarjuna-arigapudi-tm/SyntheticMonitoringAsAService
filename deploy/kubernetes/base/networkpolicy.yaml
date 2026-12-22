@@ -1,0 +1,24 @@
+# Kubernetes replacements for the OpenShift router / monitoring policies.
+# The UI is reached through the cloud load balancer (ALB / GCLB / App Gateway
+# or the app-routing NGINX), the liaison through its own L4 load balancer;
+# both arrive from addresses outside the cluster, hence ipBlock.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: synmon-allow-load-balancers}
+spec:
+  podSelector:
+    matchExpressions: [{key: app.kubernetes.io/name, operator: In, values: [synmon-ui, synmon-liaison-a, synmon-liaison-b]}]
+  policyTypes: [Ingress]
+  ingress:
+    - from: [{ipBlock: {cidr: 0.0.0.0/0}}]
+      ports: [{port: 8080, protocol: TCP}]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: synmon-allow-scrapers}
+spec:
+  podSelector: {matchLabels: {app.kubernetes.io/part-of: synmon-aas}}
+  policyTypes: [Ingress]
+  ingress:
+    - from: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: monitoring}}}]
+      ports: [{port: 8080, protocol: TCP}]

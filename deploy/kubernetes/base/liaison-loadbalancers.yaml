@@ -1,0 +1,27 @@
+# One L4 load balancer per liaison instance: TCP passthrough so the pod
+# terminates TLS and verifies the monitoring center's client certificate.
+# Workers list every instance of both sites in SYNMON_CONTROLLERS.
+# Restrict loadBalancerSourceRanges to the egress IPs of your centers.
+apiVersion: v1
+kind: Service
+metadata:
+  name: synmon-liaison-a-public
+  labels: {app.kubernetes.io/part-of: synmon-aas}
+spec:
+  type: LoadBalancer
+  externalTrafficPolicy: Local
+  selector: {app.kubernetes.io/name: synmon-liaison-a}
+  ports: [{name: https, port: 443, targetPort: 8080, protocol: TCP}]
+  loadBalancerSourceRanges: [0.0.0.0/0]
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: synmon-liaison-b-public
+  labels: {app.kubernetes.io/part-of: synmon-aas}
+spec:
+  type: LoadBalancer
+  externalTrafficPolicy: Local
+  selector: {app.kubernetes.io/name: synmon-liaison-b}
+  ports: [{name: https, port: 443, targetPort: 8080, protocol: TCP}]
+  loadBalancerSourceRanges: [0.0.0.0/0]

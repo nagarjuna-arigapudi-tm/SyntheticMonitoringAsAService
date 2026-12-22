@@ -1,0 +1,89 @@
+# synmon-aas orchestrator on Google Kubernetes Engine (PRIMARY site).
+# For the DR site copy to a second region with SYNMON_SITE=dr.
+#
+# Prerequisites (deploy/cloud/gcp/setup.sh creates them):
+#   - GKE with Workload Identity and Dataplane V2 (Autopilot has both)
+#   - Google service accounts bound to the KSAs (roles/iam.workloadIdentityUser):
+#       synmon-orchestrator@: roles/cloudsql.client + cloudsql.instanceUser (or
+#                             roles/datastore.user for Firestore),
+#                             roles/cloudkms.cryptoKeyDecrypter, roles/secretmanager.secretAccessor
+#       synmon-api@:          the same + roles/container.developer on target projects
+#   - Cloud SQL reachable over private IP with TLS: SYNMON_DATABASE_URL=
+#     postgres://synmon-orchestrator@synmon-prod.iam@10.x.x.x:5432/synmon?sslmode=verify-ca&sslrootcert=/db-ca/server-ca.pem
+#     (user = service account email without ".gserviceaccount.com"). With the
+#     Cloud SQL Auth Proxy sidecar instead, run it with --auto-iam-authn and use
+#     SYNMON_DB_AUTH=password with no password in the DSN.
+#   - Secrets synmon-orchestrator / synmon-center-ca / liaison TLS (see aws overlay notes)
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: synmon
+resources:
+  - ../../base
+  - gke-extras.yaml
+configMapGenerator:
+  - name: synmon-config
+    behavior: merge
+    literals:
+      - SYNMON_SITE=primary
+      - GOOGLE_CLOUD_PROJECT=synmon-prod
+      - SYNMON_SELF_RESOURCE_KIND=gke
+      # Cloud SQL for PostgreSQL with IAM database authentication ...
+      - SYNMON_STORE=postgres
+      - SYNMON_DB_AUTH=gcp-iam
+      # ... or Firestore (Native mode):
+      # - SYNMON_STORE=firestore
+      # - SYNMON_FIRESTORE_DATABASE=(default)
+      - SYNMON_MASTER_KEY_KMS=gcp-kms:projects/synmon-prod/locations/europe-west4/keyRings/synmon/cryptoKeys/master
+      # Google sign-in puts no groups or ORG in its tokens: fine for the App
+      # owner team with the admin token, but for tenant roles use an IdP that
+      # does (Google Cloud Identity Platform with custom claims, Okta,
+      # Keycloak, Entra ID...). See docs/TENANCY.md.
+      - SYNMON_OIDC_ISSUER=https://accounts.google.com
+      - SYNMON_OIDC_AUDIENCE=EXAMPLE.apps.googleusercontent.com
+      - SYNMON_CENTER_CONTROLLERS=https://liaison-a.synmon.example.com,https://liaison-b.synmon.example.com
+      - SYNMON_CENTER_IMAGE=europe-west4-docker.pkg.dev/synmon-prod/synmon/monitoring-center:0.3.0
+      # GKE API endpoints are IPs: leave SYNMON_DEPLOY_ALLOWED_TARGETS empty or list them
+images:
+  - name: synmon-orchestrator
+    newName: europe-west4-docker.pkg.dev/synmon-prod/synmon/orchestrator
+    newTag: 0.3.0
+  - name: synmon-ui
+    newName: europe-west4-docker.pkg.dev/synmon-prod/synmon/ui
+    newTag: 0.3.0
+patches:
+  - target: {kind: ServiceAccount, name: synmon-orchestrator}
+    patch: |-
+      - op: add
+        path: /metadata/annotations
+        value: {iam.gke.io/gcp-service-account: synmon-orchestrator@synmon-prod.iam.gserviceaccount.com}
+  - target: {kind: ServiceAccount, name: synmon-api}
+    patch: |-
+      - op: add
+        path: /metadata/annotations
+        value: {iam.gke.io/gcp-service-account: synmon-api@synmon-prod.iam.gserviceaccount.com}
+  # UI: global external Application Load Balancer, Google-managed certificate,
+  # HTTPS redirect, Cloud Armor allow-list (BackendConfig). Turn on IAP in the
+  # BackendConfig to require Google sign-in in front of the UI.
+  - target: {kind: Ingress, name: synmon-ui}
+    patch: |-
+      - op: add
+        path: /metadata/annotations
+        value:
+          kubernetes.io/ingress.class: gce
+          networking.gke.io/managed-certificates: synmon-ui
+          networking.gke.io/v1beta1.FrontendConfig: synmon-ui
+          kubernetes.io/ingress.allow-http: "false"
+  - target: {kind: Service, name: synmon-ui}
+    patch: |-
+      - op: add
+        path: /metadata/annotations
+        value: {cloud.google.com/backend-config: '{"default": "synmon-ui"}', cloud.google.com/neg: '{"ingress": true}'}
+  # Liaison: regional external passthrough Network Load Balancer.
+  - target: {kind: Service, name: synmon-liaison-.*-public}
+    patch: |-
+      - op: add
+        path: /metadata/annotations
+        value: {cloud.google.com/l4-rbs: enabled}
+      - op: replace
+        path: /spec/loadBalancerSourceRanges
+        value: [198.51.100.0/24]

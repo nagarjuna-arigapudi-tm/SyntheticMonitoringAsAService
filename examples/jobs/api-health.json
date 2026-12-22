@@ -1,0 +1,38 @@
+{
+  "configVersion": 2,
+  "name": "payments-api-health",
+  "description": "Payments health endpoint from every region",
+  "type": "api",
+  "enabled": true,
+  "schedule": { "intervalSeconds": 60 },
+  "centers": ["mumbai-dc1", "pune-dc2"],
+  "timeoutMs": 10000,
+  "maxAttempts": 2,
+  "api": {
+    "method": "GET",
+    "url": "https://payments.example.com/actuator/health",
+    "headers": { "Authorization": "Bearer ${secret:payments-api-token}" },
+    "tls": { "minVersion": "TLSv1.2", "maxVersion": "TLSv1.3" },
+    "extract": [
+      { "name": "db_status", "jsonPath": "$.components.db.status", "metric": false },
+      { "name": "disk_free_bytes", "jsonPath": "$.components.diskSpace.details.free" }
+    ]
+  },
+  "assertions": [
+    { "name": "http 200", "source": "status", "op": "eq", "value": 200 },
+    { "name": "service up", "source": "jsonpath", "path": "$.status", "op": "eq", "value": "UP" },
+    { "name": "db up", "source": "jsonpath", "path": "$.components.db.status", "op": "eq", "value": "UP" },
+    { "name": "under 800ms", "source": "latency", "op": "lt", "value": 800 },
+    { "name": "cert valid 14d+", "source": "certExpiryDays", "op": "gt", "value": 14 }
+  ],
+  "metrics": [],
+  "labels": { "team": "payments", "env": "prod", "service": "payments-api" },
+  "sinks": [
+    {
+      "type": "prometheus_remote_write",
+      "url": "https://prometheus.example.com/api/v1/write",
+      "auth": { "type": "basic", "usernameSecret": "prom-user", "passwordSecret": "vault:secret/data/observability/prometheus#password" }
+    },
+    { "type": "otlp", "url": "https://otel-collector.example.com:4318", "auth": { "type": "bearer", "tokenSecret": "otel-token" } }
+  ]
+}

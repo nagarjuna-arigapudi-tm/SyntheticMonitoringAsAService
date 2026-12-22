@@ -1,0 +1,92 @@
+# synmon-aas orchestrator on Amazon EKS (PRIMARY site). For the DR (COB)
+# site copy this overlay to a second region and set SYNMON_SITE=dr.
+#
+# Prerequisites (deploy/cloud/aws/setup.sh creates them):
+#   - EKS with the AWS Load Balancer Controller and VPC CNI network policy on
+#   - IAM roles for the two service accounts (IRSA or EKS Pod Identity):
+#       synmon-orchestrator: rds-db:connect (or DynamoDB table), kms:Decrypt on
+#                            the master key, secretsmanager:GetSecretValue on synmon/*
+#       synmon-api:          the same + eks:DescribeCluster on target clusters
+#                            (cross-account: sts:AssumeRole on the deployer roles)
+#   - Secret synmon-orchestrator: SYNMON_DATABASE_URL (no password),
+#     SYNMON_MASTER_KEY_WRAPPED, SYNMON_ADMIN_TOKEN (optional with OIDC),
+#     SYNMON_INTERNAL_TOKEN  -> see external-secrets.example.yaml
+#   - Secret synmon-center-ca (tls.crt / tls.key from `synmon ca-init`),
+#     secrets synmon-liaison-a-tls / -b-tls (server certificates)
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: synmon
+resources:
+  - ../../base
+configMapGenerator:
+  - name: synmon-config
+    behavior: merge
+    literals:
+      - SYNMON_SITE=primary
+      - AWS_REGION=eu-west-1
+      - SYNMON_SELF_RESOURCE_KIND=eks
+      # Persistence: Aurora/RDS PostgreSQL with IAM auth (passwordless) ...
+      - SYNMON_STORE=postgres
+      - SYNMON_DB_AUTH=aws-iam
+      # ... or DynamoDB instead (no database to run):
+      # - SYNMON_STORE=dynamodb
+      # - SYNMON_DYNAMODB_TABLE=synmon
+      - SYNMON_MASTER_KEY_KMS=aws-kms:arn:aws:kms:eu-west-1:111122223333:alias/synmon-master
+      - SYNMON_OIDC_ISSUER=https://cognito-idp.eu-west-1.amazonaws.com/eu-west-1_EXAMPLE
+      - SYNMON_OIDC_AUDIENCE=synmon-ui-client-id      # the Cognito app client the UI signs in with (public client, PKCE)
+      - SYNMON_OIDC_GROUP_CLAIM=cognito:groups
+      - SYNMON_OIDC_ADMIN_GROUP=synthetic_monitoring_app_owner
+      # Tenants: each user's ORG in a custom attribute added to the ID token;
+      # roles from Cognito groups (synthetic_monitoring_client_admin,
+      # synthetic_monitoring_<bu>_edit / _view). See docs/TENANCY.md.
+      - SYNMON_TENANT_ORG_CLAIM=custom:org
+      - SYNMON_CENTER_CONTROLLERS=https://liaison-a.synmon.example.com,https://liaison-b.synmon.example.com,https://liaison-a.dr.synmon.example.com,https://liaison-b.dr.synmon.example.com
+      - SYNMON_CENTER_IMAGE=111122223333.dkr.ecr.eu-west-1.amazonaws.com/synmon/monitoring-center:0.3.0
+      - SYNMON_DEPLOY_ALLOWED_TARGETS=.eks.amazonaws.com
+images:
+  - name: synmon-orchestrator
+    newName: 111122223333.dkr.ecr.eu-west-1.amazonaws.com/synmon/orchestrator
+    newTag: 0.3.0
+  - name: synmon-ui
+    newName: 111122223333.dkr.ecr.eu-west-1.amazonaws.com/synmon/ui
+    newTag: 0.3.0
+patches:
+  - target: {kind: ServiceAccount, name: synmon-orchestrator}
+    patch: |-
+      - op: add
+        path: /metadata/annotations
+        value: {eks.amazonaws.com/role-arn: "arn:aws:iam::111122223333:role/synmon-orchestrator"}
+  - target: {kind: ServiceAccount, name: synmon-api}
+    patch: |-
+      - op: add
+        path: /metadata/annotations
+        value: {eks.amazonaws.com/role-arn: "arn:aws:iam::111122223333:role/synmon-api"}
+  # UI: ALB with TLS 1.3 policy, HTTPS only, WAF and a source allow-list.
+  - target: {kind: Ingress, name: synmon-ui}
+    patch: |-
+      - op: add
+        path: /metadata/annotations
+        value:
+          alb.ingress.kubernetes.io/scheme: internet-facing
+          alb.ingress.kubernetes.io/target-type: ip
+          alb.ingress.kubernetes.io/listen-ports: '[{"HTTPS":443}]'
+          alb.ingress.kubernetes.io/ssl-policy: ELBSecurityPolicy-TLS13-1-2-2021-06
+          alb.ingress.kubernetes.io/certificate-arn: arn:aws:acm:eu-west-1:111122223333:certificate/EXAMPLE
+          alb.ingress.kubernetes.io/inbound-cidrs: 203.0.113.0/24
+          alb.ingress.kubernetes.io/wafv2-acl-arn: arn:aws:wafv2:eu-west-1:111122223333:regional/webacl/synmon/EXAMPLE
+      - op: add
+        path: /spec/ingressClassName
+        value: alb
+  # Liaison: internet-facing NLB in TCP passthrough (mTLS ends in the pod).
+  - target: {kind: Service, name: synmon-liaison-.*-public}
+    patch: |-
+      - op: add
+        path: /metadata/annotations
+        value:
+          service.beta.kubernetes.io/aws-load-balancer-type: external
+          service.beta.kubernetes.io/aws-load-balancer-nlb-target-type: ip
+          service.beta.kubernetes.io/aws-load-balancer-scheme: internet-facing
+          service.beta.kubernetes.io/aws-load-balancer-healthcheck-protocol: TCP
+      - op: replace
+        path: /spec/loadBalancerSourceRanges
+        value: [198.51.100.0/24]

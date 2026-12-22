@@ -1,0 +1,22 @@
+# Self-managed PostgreSQL on EKS with CloudNativePG, WAL archived to S3 with
+# IRSA (no access keys). Prefer Aurora / RDS PostgreSQL with IAM auth
+# (SYNMON_DB_AUTH=aws-iam) unless you must run the database yourself.
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata: {name: synmon-db}
+spec:
+  instances: 3
+  minSyncReplicas: 1
+  maxSyncReplicas: 1
+  storage: {size: 20Gi, storageClass: gp3}
+  serviceAccountTemplate:
+    metadata:
+      annotations: {eks.amazonaws.com/role-arn: "arn:aws:iam::111122223333:role/synmon-db-backup"}
+  bootstrap: {initdb: {database: synmon, owner: synmon}}
+  backup:
+    retentionPolicy: 14d
+    barmanObjectStore:
+      destinationPath: s3://synmon-db-wal-eu-west-1/
+      s3Credentials: {inheritFromIAMRole: true}
+      wal: {compression: gzip, encryption: aws:kms}
+      data: {encryption: aws:kms}

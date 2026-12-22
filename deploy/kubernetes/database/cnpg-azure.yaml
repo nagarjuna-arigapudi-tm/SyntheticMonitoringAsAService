@@ -1,0 +1,23 @@
+# Self-managed PostgreSQL on AKS with CloudNativePG, WAL archived to Blob
+# Storage with Azure Workload Identity. Prefer Azure Database for PostgreSQL
+# flexible server with Entra ID auth (SYNMON_DB_AUTH=azure-ad).
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata: {name: synmon-db}
+spec:
+  instances: 3
+  minSyncReplicas: 1
+  maxSyncReplicas: 1
+  storage: {size: 20Gi, storageClass: managed-csi-premium}
+  serviceAccountTemplate:
+    metadata:
+      annotations: {azure.workload.identity/client-id: 33333333-3333-3333-3333-333333333333}
+      labels: {azure.workload.identity/use: "true"}
+  inheritedMetadata:
+    labels: {azure.workload.identity/use: "true"}
+  bootstrap: {initdb: {database: synmon, owner: synmon}}
+  backup:
+    retentionPolicy: 14d
+    barmanObjectStore:
+      destinationPath: https://synmonprodwal.blob.core.windows.net/wal
+      azureCredentials: {inheritFromAzureAD: true}

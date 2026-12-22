@@ -1,0 +1,15 @@
+# DR site. Create the secrets first (see docs/OPERATIONS.md):
+#   oc create secret generic synmon-orchestrator --from-literal=SYNMON_DATABASE_URL=... \
+#      --from-literal=SYNMON_MASTER_KEY=... --from-literal=SYNMON_ADMIN_TOKEN=... --from-literal=SYNMON_INTERNAL_TOKEN=...
+#   oc create secret tls synmon-liaison-a-tls --cert=... --key=...   (and -b)
+#   oc create configmap synmon-client-ca --from-file=ca.crt=...
+# The master key MUST be identical on both sites.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: synmon
+resources: [../../base]
+configMapGenerator:
+  - name: synmon-config
+    behavior: merge
+    literals:
+      - SYNMON_SITE=dr

@@ -1,0 +1,15 @@
+# Workers accept only metrics scrapes and may reach anything but link-local
+# addresses (cloud instance metadata, EKS Pod Identity agent).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: synmon-worker}
+spec:
+  podSelector: {matchLabels: {app.kubernetes.io/name: synmon-worker}}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from: [{namespaceSelector: {}}]
+      ports: [{port: 9090, protocol: TCP}]
+  egress:
+    - to: [{namespaceSelector: {}}]
+      ports: [{port: 53, protocol: UDP}, {port: 53, protocol: TCP}]
+    - to: [{ipBlock: {cidr: 0.0.0.0/0, except: [169.254.0.0/16]}}]

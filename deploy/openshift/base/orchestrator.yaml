@@ -1,0 +1,445 @@
+# Orchestrator microservices. One image, one Deployment per service.
+# Scheduler/reporter run 2 replicas (one leader each); liaison runs as two
+# single-replica Deployments with their own Routes so workers can address each
+# instance; api/secrets/cost are stateless and scale horizontally.
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: synmon-api
+  labels: {app.kubernetes.io/part-of: synmon-aas, app.kubernetes.io/name: synmon-api, synmon/service: api}
+spec:
+  replicas: 2
+  strategy: {rollingUpdate: {maxUnavailable: 0, maxSurge: 1}}
+  selector: {matchLabels: {app.kubernetes.io/name: synmon-api}}
+  template:
+    metadata:
+      labels: {app.kubernetes.io/part-of: synmon-aas, app.kubernetes.io/name: synmon-api, synmon/service: api}
+      annotations: {prometheus.io/scrape: "true", prometheus.io/port: "8080"}
+    spec:
+      securityContext: {runAsNonRoot: true, seccompProfile: {type: RuntimeDefault}}
+      topologySpreadConstraints:
+        - {maxSkew: 1, topologyKey: kubernetes.io/hostname, whenUnsatisfiable: ScheduleAnyway, labelSelector: {matchLabels: {app.kubernetes.io/name: synmon-api}}}
+      terminationGracePeriodSeconds: 30
+      containers:
+        - name: synmon
+          image: synmon-orchestrator:latest
+          args: ["api"]
+          ports: [{containerPort: 8080, name: http}]
+          envFrom:
+            - configMapRef: {name: synmon-config}
+            - secretRef: {name: synmon-orchestrator}
+          env:
+            - name: SYNMON_INSTANCE_ID
+              valueFrom: {fieldRef: {fieldPath: metadata.name}}
+            - name: SYNMON_SELF_RESOURCE
+              value: '{"cpu":0.25,"memoryGiB":0.25,"replicas":1}'
+            - name: SYNMON_COMPONENT
+              value: 'orchestrator-api'
+          resources:
+            requests: {cpu: "0.25", memory: "256Mi"}
+            limits: {memory: "512Mi"}
+          readinessProbe: {httpGet: {path: /readyz, port: 8080, scheme: HTTP}, periodSeconds: 5}
+          livenessProbe: {httpGet: {path: /healthz, port: 8080, scheme: HTTP}, periodSeconds: 10, failureThreshold: 6}
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+          volumeMounts:
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        - name: tmp
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: synmon-api
+  labels: {app.kubernetes.io/part-of: synmon-aas}
+spec:
+  selector: {app.kubernetes.io/name: synmon-api}
+  ports: [{name: http, port: 8080, targetPort: 8080}]
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata: {name: synmon-api}
+spec:
+  minAvailable: 1
+  selector: {matchLabels: {app.kubernetes.io/name: synmon-api}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: synmon-secrets
+  labels: {app.kubernetes.io/part-of: synmon-aas, app.kubernetes.io/name: synmon-secrets, synmon/service: secrets}
+spec:
+  replicas: 2
+  strategy: {rollingUpdate: {maxUnavailable: 0, maxSurge: 1}}
+  selector: {matchLabels: {app.kubernetes.io/name: synmon-secrets}}
+  template:
+    metadata:
+      labels: {app.kubernetes.io/part-of: synmon-aas, app.kubernetes.io/name: synmon-secrets, synmon/service: secrets}
+      annotations: {prometheus.io/scrape: "true", prometheus.io/port: "8080"}
+    spec:
+      securityContext: {runAsNonRoot: true, seccompProfile: {type: RuntimeDefault}}
+      topologySpreadConstraints:
+        - {maxSkew: 1, topologyKey: kubernetes.io/hostname, whenUnsatisfiable: ScheduleAnyway, labelSelector: {matchLabels: {app.kubernetes.io/name: synmon-secrets}}}
+      terminationGracePeriodSeconds: 30
+      containers:
+        - name: synmon
+          image: synmon-orchestrator:latest
+          args: ["secrets"]
+          ports: [{containerPort: 8080, name: http}]
+          envFrom:
+            - configMapRef: {name: synmon-config}
+            - secretRef: {name: synmon-orchestrator}
+          env:
+            - name: SYNMON_INSTANCE_ID
+              valueFrom: {fieldRef: {fieldPath: metadata.name}}
+            - name: SYNMON_SELF_RESOURCE
+              value: '{"cpu":0.25,"memoryGiB":0.25,"replicas":1}'
+            - name: SYNMON_COMPONENT
+              value: 'orchestrator-secrets'
+          resources:
+            requests: {cpu: "0.25", memory: "256Mi"}
+            limits: {memory: "512Mi"}
+          readinessProbe: {httpGet: {path: /readyz, port: 8080, scheme: HTTP}, periodSeconds: 5}
+          livenessProbe: {httpGet: {path: /healthz, port: 8080, scheme: HTTP}, periodSeconds: 10, failureThreshold: 6}
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+          volumeMounts:
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        - name: tmp
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: synmon-secrets
+  labels: {app.kubernetes.io/part-of: synmon-aas}
+spec:
+  selector: {app.kubernetes.io/name: synmon-secrets}
+  ports: [{name: http, port: 8080, targetPort: 8080}]
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata: {name: synmon-secrets}
+spec:
+  minAvailable: 1
+  selector: {matchLabels: {app.kubernetes.io/name: synmon-secrets}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: synmon-cost
+  labels: {app.kubernetes.io/part-of: synmon-aas, app.kubernetes.io/name: synmon-cost, synmon/service: cost}
+spec:
+  replicas: 1
+  strategy: {rollingUpdate: {maxUnavailable: 0, maxSurge: 1}}
+  selector: {matchLabels: {app.kubernetes.io/name: synmon-cost}}
+  template:
+    metadata:
+      labels: {app.kubernetes.io/part-of: synmon-aas, app.kubernetes.io/name: synmon-cost, synmon/service: cost}
+      annotations: {prometheus.io/scrape: "true", prometheus.io/port: "8080"}
+    spec:
+      securityContext: {runAsNonRoot: true, seccompProfile: {type: RuntimeDefault}}
+      topologySpreadConstraints:
+        - {maxSkew: 1, topologyKey: kubernetes.io/hostname, whenUnsatisfiable: ScheduleAnyway, labelSelector: {matchLabels: {app.kubernetes.io/name: synmon-cost}}}
+      terminationGracePeriodSeconds: 30
+      containers:
+        - name: synmon
+          image: synmon-orchestrator:latest
+          args: ["cost"]
+          ports: [{containerPort: 8080, name: http}]
+          envFrom:
+            - configMapRef: {name: synmon-config}
+            - secretRef: {name: synmon-orchestrator}
+          env:
+            - name: SYNMON_INSTANCE_ID
+              valueFrom: {fieldRef: {fieldPath: metadata.name}}
+            - name: SYNMON_SELF_RESOURCE
+              value: '{"cpu":0.1,"memoryGiB":0.125,"replicas":1}'
+            - name: SYNMON_COMPONENT
+              value: 'orchestrator-cost'
+            - name: SYNMON_PRICING_FILE
+              value: '/config/pricing.json'
+          resources:
+            requests: {cpu: "0.1", memory: "128Mi"}
+            limits: {memory: "256Mi"}
+          readinessProbe: {httpGet: {path: /readyz, port: 8080, scheme: HTTP}, periodSeconds: 5}
+          livenessProbe: {httpGet: {path: /healthz, port: 8080, scheme: HTTP}, periodSeconds: 10, failureThreshold: 6}
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+          volumeMounts:
+            - {name: pricing, mountPath: /config, readOnly: true}
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        - name: pricing
+          configMap: {name: synmon-pricing}
+        - name: tmp
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: synmon-cost
+  labels: {app.kubernetes.io/part-of: synmon-aas}
+spec:
+  selector: {app.kubernetes.io/name: synmon-cost}
+  ports: [{name: http, port: 8080, targetPort: 8080}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: synmon-scheduler
+  labels: {app.kubernetes.io/part-of: synmon-aas, app.kubernetes.io/name: synmon-scheduler, synmon/service: scheduler}
+spec:
+  replicas: 2
+  strategy: {rollingUpdate: {maxUnavailable: 0, maxSurge: 1}}
+  selector: {matchLabels: {app.kubernetes.io/name: synmon-scheduler}}
+  template:
+    metadata:
+      labels: {app.kubernetes.io/part-of: synmon-aas, app.kubernetes.io/name: synmon-scheduler, synmon/service: scheduler}
+      annotations: {prometheus.io/scrape: "true", prometheus.io/port: "8080"}
+    spec:
+      securityContext: {runAsNonRoot: true, seccompProfile: {type: RuntimeDefault}}
+      topologySpreadConstraints:
+        - {maxSkew: 1, topologyKey: kubernetes.io/hostname, whenUnsatisfiable: ScheduleAnyway, labelSelector: {matchLabels: {app.kubernetes.io/name: synmon-scheduler}}}
+      terminationGracePeriodSeconds: 30
+      containers:
+        - name: synmon
+          image: synmon-orchestrator:latest
+          args: ["scheduler"]
+          ports: [{containerPort: 8080, name: http}]
+          envFrom:
+            - configMapRef: {name: synmon-config}
+            - secretRef: {name: synmon-orchestrator}
+          env:
+            - name: SYNMON_INSTANCE_ID
+              valueFrom: {fieldRef: {fieldPath: metadata.name}}
+            - name: SYNMON_SELF_RESOURCE
+              value: '{"cpu":0.25,"memoryGiB":0.25,"replicas":1}'
+            - name: SYNMON_COMPONENT
+              value: 'orchestrator-scheduler'
+          resources:
+            requests: {cpu: "0.25", memory: "256Mi"}
+            limits: {memory: "512Mi"}
+          readinessProbe: {httpGet: {path: /readyz, port: 8080, scheme: HTTP}, periodSeconds: 5}
+          livenessProbe: {httpGet: {path: /healthz, port: 8080, scheme: HTTP}, periodSeconds: 10, failureThreshold: 6}
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+          volumeMounts:
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        - name: tmp
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: synmon-scheduler
+  labels: {app.kubernetes.io/part-of: synmon-aas}
+spec:
+  selector: {app.kubernetes.io/name: synmon-scheduler}
+  ports: [{name: http, port: 8080, targetPort: 8080}]
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata: {name: synmon-scheduler}
+spec:
+  minAvailable: 1
+  selector: {matchLabels: {app.kubernetes.io/name: synmon-scheduler}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: synmon-reporter
+  labels: {app.kubernetes.io/part-of: synmon-aas, app.kubernetes.io/name: synmon-reporter, synmon/service: reporter}
+spec:
+  replicas: 2
+  strategy: {rollingUpdate: {maxUnavailable: 0, maxSurge: 1}}
+  selector: {matchLabels: {app.kubernetes.io/name: synmon-reporter}}
+  template:
+    metadata:
+      labels: {app.kubernetes.io/part-of: synmon-aas, app.kubernetes.io/name: synmon-reporter, synmon/service: reporter}
+      annotations: {prometheus.io/scrape: "true", prometheus.io/port: "8080"}
+    spec:
+      securityContext: {runAsNonRoot: true, seccompProfile: {type: RuntimeDefault}}
+      topologySpreadConstraints:
+        - {maxSkew: 1, topologyKey: kubernetes.io/hostname, whenUnsatisfiable: ScheduleAnyway, labelSelector: {matchLabels: {app.kubernetes.io/name: synmon-reporter}}}
+      terminationGracePeriodSeconds: 30
+      containers:
+        - name: synmon
+          image: synmon-orchestrator:latest
+          args: ["reporter"]
+          ports: [{containerPort: 8080, name: http}]
+          envFrom:
+            - configMapRef: {name: synmon-config}
+            - secretRef: {name: synmon-orchestrator}
+          env:
+            - name: SYNMON_INSTANCE_ID
+              valueFrom: {fieldRef: {fieldPath: metadata.name}}
+            - name: SYNMON_SELF_RESOURCE
+              value: '{"cpu":0.5,"memoryGiB":0.5,"replicas":1}'
+            - name: SYNMON_COMPONENT
+              value: 'orchestrator-reporter'
+            - name: SYNMON_FILE_SINK_DIR
+              value: '/tmp/metrics-debug'
+          resources:
+            requests: {cpu: "0.5", memory: "512Mi"}
+            limits: {memory: "1024Mi"}
+          readinessProbe: {httpGet: {path: /readyz, port: 8080, scheme: HTTP}, periodSeconds: 5}
+          livenessProbe: {httpGet: {path: /healthz, port: 8080, scheme: HTTP}, periodSeconds: 10, failureThreshold: 6}
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+          volumeMounts:
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        - name: tmp
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: synmon-reporter
+  labels: {app.kubernetes.io/part-of: synmon-aas}
+spec:
+  selector: {app.kubernetes.io/name: synmon-reporter}
+  ports: [{name: http, port: 8080, targetPort: 8080}]
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata: {name: synmon-reporter}
+spec:
+  minAvailable: 1
+  selector: {matchLabels: {app.kubernetes.io/name: synmon-reporter}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: synmon-liaison-a
+  labels: {app.kubernetes.io/part-of: synmon-aas, app.kubernetes.io/name: synmon-liaison-a, synmon/service: liaison}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector: {matchLabels: {app.kubernetes.io/name: synmon-liaison-a}}
+  template:
+    metadata:
+      labels: {app.kubernetes.io/part-of: synmon-aas, app.kubernetes.io/name: synmon-liaison-a, synmon/service: liaison}
+      annotations: {prometheus.io/scrape: "true", prometheus.io/port: "8080", prometheus.io/scheme: "https"}
+    spec:
+      securityContext: {runAsNonRoot: true, seccompProfile: {type: RuntimeDefault}}
+      topologySpreadConstraints:
+        - {maxSkew: 1, topologyKey: kubernetes.io/hostname, whenUnsatisfiable: ScheduleAnyway, labelSelector: {matchLabels: {app.kubernetes.io/name: synmon-liaison-a}}}
+      terminationGracePeriodSeconds: 30
+      containers:
+        - name: synmon
+          image: synmon-orchestrator:latest
+          args: ["liaison"]
+          ports: [{containerPort: 8080, name: http}]
+          envFrom:
+            - configMapRef: {name: synmon-config}
+            - secretRef: {name: synmon-orchestrator}
+          env:
+            - name: SYNMON_INSTANCE_ID
+              valueFrom: {fieldRef: {fieldPath: metadata.name}}
+            - name: SYNMON_SELF_RESOURCE
+              value: '{"cpu":0.5,"memoryGiB":0.5,"replicas":1}'
+            - name: SYNMON_COMPONENT
+              value: 'orchestrator-liaison'
+            - name: SYNMON_TLS_CERT
+              value: '/certs/tls.crt'
+            - name: SYNMON_TLS_KEY
+              value: '/certs/tls.key'
+            - name: SYNMON_CLIENT_CA
+              value: '/client-ca/ca.crt'
+            - name: SYNMON_REQUIRE_CLIENT_CERT
+              value: 'true'
+          resources:
+            requests: {cpu: "0.5", memory: "512Mi"}
+            limits: {memory: "1024Mi"}
+          readinessProbe: {httpGet: {path: /readyz, port: 8080, scheme: HTTPS}, periodSeconds: 5}
+          livenessProbe: {httpGet: {path: /healthz, port: 8080, scheme: HTTPS}, periodSeconds: 10, failureThreshold: 6}
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+          volumeMounts:
+            - {name: tls, mountPath: /certs, readOnly: true}
+            - {name: client-ca, mountPath: /client-ca, readOnly: true}
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        - name: tls
+          secret: {secretName: synmon-liaison-a-tls}
+        - name: client-ca
+          configMap: {name: synmon-client-ca}
+        - name: tmp
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: synmon-liaison-a
+  labels: {app.kubernetes.io/part-of: synmon-aas}
+spec:
+  selector: {app.kubernetes.io/name: synmon-liaison-a}
+  ports: [{name: http, port: 8080, targetPort: 8080}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: synmon-liaison-b
+  labels: {app.kubernetes.io/part-of: synmon-aas, app.kubernetes.io/name: synmon-liaison-b, synmon/service: liaison}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector: {matchLabels: {app.kubernetes.io/name: synmon-liaison-b}}
+  template:
+    metadata:
+      labels: {app.kubernetes.io/part-of: synmon-aas, app.kubernetes.io/name: synmon-liaison-b, synmon/service: liaison}
+      annotations: {prometheus.io/scrape: "true", prometheus.io/port: "8080", prometheus.io/scheme: "https"}
+    spec:
+      securityContext: {runAsNonRoot: true, seccompProfile: {type: RuntimeDefault}}
+      topologySpreadConstraints:
+        - {maxSkew: 1, topologyKey: kubernetes.io/hostname, whenUnsatisfiable: ScheduleAnyway, labelSelector: {matchLabels: {app.kubernetes.io/name: synmon-liaison-b}}}
+      terminationGracePeriodSeconds: 30
+      containers:
+        - name: synmon
+          image: synmon-orchestrator:latest
+          args: ["liaison"]
+          ports: [{containerPort: 8080, name: http}]
+          envFrom:
+            - configMapRef: {name: synmon-config}
+            - secretRef: {name: synmon-orchestrator}
+          env:
+            - name: SYNMON_INSTANCE_ID
+              valueFrom: {fieldRef: {fieldPath: metadata.name}}
+            - name: SYNMON_SELF_RESOURCE
+              value: '{"cpu":0.5,"memoryGiB":0.5,"replicas":1}'
+            - name: SYNMON_COMPONENT
+              value: 'orchestrator-liaison'
+            - name: SYNMON_TLS_CERT
+              value: '/certs/tls.crt'
+            - name: SYNMON_TLS_KEY
+              value: '/certs/tls.key'
+            - name: SYNMON_CLIENT_CA
+              value: '/client-ca/ca.crt'
+            - name: SYNMON_REQUIRE_CLIENT_CERT
+              value: 'true'
+          resources:
+            requests: {cpu: "0.5", memory: "512Mi"}
+            limits: {memory: "1024Mi"}
+          readinessProbe: {httpGet: {path: /readyz, port: 8080, scheme: HTTPS}, periodSeconds: 5}
+          livenessProbe: {httpGet: {path: /healthz, port: 8080, scheme: HTTPS}, periodSeconds: 10, failureThreshold: 6}
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+          volumeMounts:
+            - {name: tls, mountPath: /certs, readOnly: true}
+            - {name: client-ca, mountPath: /client-ca, readOnly: true}
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        - name: tls
+          secret: {secretName: synmon-liaison-b-tls}
+        - name: client-ca
+          configMap: {name: synmon-client-ca}
+        - name: tmp
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: synmon-liaison-b
+  labels: {app.kubernetes.io/part-of: synmon-aas}
+spec:
+  selector: {app.kubernetes.io/name: synmon-liaison-b}
+  ports: [{name: http, port: 8080, targetPort: 8080}]

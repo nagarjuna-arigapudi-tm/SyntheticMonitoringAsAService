@@ -1,0 +1,14 @@
+# UI + management API. The overlays set the ingress class, TLS certificate,
+# source-IP allow-list and (optionally) an identity-aware proxy / WAF.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: synmon-ui
+spec:
+  rules:
+    - host: synmon.example.com
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend: {service: {name: synmon-ui, port: {number: 8080}}}

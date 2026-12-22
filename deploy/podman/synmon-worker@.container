@@ -1,0 +1,29 @@
+# Podman Quadlet unit: one worker per instance number.
+#   cp synmon-worker@.container /etc/containers/systemd/
+#   systemctl daemon-reload && systemctl start synmon-worker@1 synmon-worker@2
+# (Set SYNMON_RESOURCE only on instance 1 so the VM is costed once.)
+[Unit]
+Description=synmon-aas monitoring-center worker %i
+After=network-online.target
+Wants=network-online.target
+
+[Container]
+Image=synmon-monitoring-center:0.1.0
+ContainerName=synmon-worker-%i
+EnvironmentFile=/etc/synmon/center.env
+Environment=SYNMON_WORKER_ID=%H-%i
+Environment=SYNMON_HEALTH_PORT=909%i
+Volume=/etc/synmon/certs:/certs:ro,Z
+ShmSize=512m
+Network=host
+NoNewPrivileges=true
+DropCapability=ALL
+HealthCmd=node -e "fetch('http://127.0.0.1:909%i/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
+HealthInterval=30s
+
+[Service]
+Restart=always
+TimeoutStopSec=60
+
+[Install]
+WantedBy=multi-user.target

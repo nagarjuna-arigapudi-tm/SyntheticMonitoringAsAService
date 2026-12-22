@@ -1,0 +1,32 @@
+{
+  "configVersion": 2,
+  "name": "catalog-search-post",
+  "description": "POST search with a JSON body; checks result shape and counts",
+  "type": "api",
+  "enabled": true,
+  "schedule": { "cron": "*/5 * * * *" },
+  "centers": ["mumbai-dc1"],
+  "timeoutMs": 15000,
+  "api": {
+    "method": "POST",
+    "url": "https://catalog.example.com/api/v2/search",
+    "headers": { "X-Api-Key": "${secret:vault:secret/data/catalog#apiKey}" },
+    "body": { "query": "laptop", "limit": 20 },
+    "tls": { "minVersion": "TLSv1.3" },
+    "followRedirects": false,
+    "extract": [
+      { "name": "result_count", "jsonPath": "$.results.length" },
+      { "name": "first_price", "jsonPath": "$.results[0].price" },
+      { "name": "in_stock_items", "jsonPath": "$.facets.availability.inStock" }
+    ]
+  },
+  "assertions": [
+    { "name": "http 200", "source": "status", "op": "eq", "value": 200 },
+    { "name": "json", "source": "header", "path": "content-type", "op": "contains", "value": "application/json" },
+    { "name": "has results", "source": "jsonpath", "path": "$.results.length", "op": "gte", "value": 1 },
+    { "name": "laptop category", "source": "jsonpath", "path": "$.results[?(@.category == 'laptops')].id", "op": "exists" }
+  ],
+  "metrics": ["duration_ms", "ttfb_ms", "status_code", "assertions", "extracted"],
+  "labels": { "team": "catalog", "env": "prod" },
+  "sinks": [{ "type": "file", "path": "catalog-search.jsonl" }]
+}

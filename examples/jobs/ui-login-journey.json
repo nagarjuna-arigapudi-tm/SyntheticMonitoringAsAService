@@ -1,0 +1,41 @@
+{
+  "configVersion": 2,
+  "name": "portal-login-journey",
+  "description": "Log in to the customer portal and check the dashboard widgets load",
+  "type": "ui",
+  "enabled": true,
+  "schedule": { "intervalSeconds": 300 },
+  "centers": ["mumbai-dc1", "pune-dc2"],
+  "timeoutMs": 60000,
+  "ui": {
+    "browser": "chromium",
+    "viewport": { "width": 1366, "height": 768 },
+    "defaultTimeoutMs": 15000,
+    "screenshotOnFailure": true,
+    "network": {
+      "widgets": [
+        { "name": "orders-widget", "urlPattern": "/api/orders" },
+        { "name": "balance-widget", "urlPattern": "re:/api/accounts/\\d+/balance" }
+      ]
+    },
+    "steps": [
+      { "name": "open login", "action": "goto", "url": "https://portal.example.com/login", "waitUntil": "domcontentloaded", "timeoutMs": 20000 },
+      { "name": "username", "action": "fill", "selector": { "type": "label", "value": "Email" }, "valueSecret": "portal-user" },
+      { "name": "password", "action": "fill", "selector": { "type": "xpath", "value": "//input[@type='password']" }, "valueSecret": "vault:secret/data/portal#password" },
+      { "name": "sign in", "action": "click", "selector": { "type": "role", "value": "button", "name": "Sign in" } },
+      { "name": "dashboard loaded", "action": "waitForUrl", "url": "/dashboard", "timeoutMs": 20000 },
+      { "name": "page settled", "action": "waitForLoad", "state": "networkidle" },
+      { "name": "orders query", "action": "waitForResponse", "urlPattern": "/api/orders", "status": 200 },
+      { "name": "orders table", "action": "assertVisible", "selector": { "type": "testid", "value": "orders-table" } },
+      { "name": "greeting", "action": "assertText", "selector": { "type": "css", "value": "header .user-name" }, "op": "contains", "value": "Welcome" },
+      { "name": "dashboard timings", "action": "collectPageMetrics" },
+      { "name": "reports frame", "action": "frame", "selector": { "type": "css", "value": "iframe#reports" } },
+      { "name": "report rendered", "action": "assertVisible", "selector": { "type": "text", "value": "Monthly summary" } },
+      { "name": "back to page", "action": "mainFrame" },
+      { "name": "sign out", "action": "click", "selector": { "type": "text", "value": "Sign out" }, "optional": true }
+    ]
+  },
+  "metrics": [],
+  "labels": { "team": "portal", "env": "prod", "journey": "login" },
+  "sinks": [{ "type": "prometheus_remote_write", "url": "https://prometheus.example.com/api/v1/write", "auth": { "type": "bearer", "tokenSecret": "prom-token" } }]
+}

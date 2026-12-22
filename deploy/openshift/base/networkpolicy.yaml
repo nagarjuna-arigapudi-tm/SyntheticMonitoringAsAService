@@ -1,0 +1,42 @@
+# Default deny; allow only what each service needs.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: synmon-default-deny}
+spec:
+  podSelector: {}
+  policyTypes: [Ingress]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: synmon-allow-router}
+spec:
+  podSelector:
+    matchExpressions: [{key: app.kubernetes.io/name, operator: In, values: [synmon-ui, synmon-liaison-a, synmon-liaison-b]}]
+  ingress:
+    - from: [{namespaceSelector: {matchLabels: {policy-group.network.openshift.io/ingress: ""}}}]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: synmon-allow-ui-to-apis}
+spec:
+  podSelector:
+    matchExpressions: [{key: app.kubernetes.io/name, operator: In, values: [synmon-api, synmon-secrets, synmon-cost]}]
+  ingress:
+    - from: [{podSelector: {matchLabels: {app.kubernetes.io/name: synmon-ui}}}]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: synmon-allow-secrets-internal}
+spec:
+  podSelector: {matchLabels: {app.kubernetes.io/name: synmon-secrets}}
+  ingress:
+    - from: [{podSelector: {matchExpressions: [{key: synmon/service, operator: In, values: [liaison, reporter]}]}}]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: synmon-allow-monitoring}
+spec:
+  podSelector: {matchLabels: {app.kubernetes.io/part-of: synmon-aas}}
+  ingress:
+    - from: [{namespaceSelector: {matchLabels: {network.openshift.io/policy-group: monitoring}}}]
+      ports: [{port: 8080}]

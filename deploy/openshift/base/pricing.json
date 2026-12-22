@@ -1,0 +1,57 @@
+{
+  "configVersion": 2,
+  "currency": "USD",
+  "vm": {
+    "instanceTypes": {
+      "small-2c4g": 0.048,
+      "medium-4c8g": 0.096,
+      "large-8c16g": 0.192,
+      "xlarge-16c32g": 0.384
+    },
+    "disk": {
+      "standard": 0.045,
+      "ssd": 0.1
+    }
+  },
+  "ose": {
+    "cpuCoreHour": 0.031,
+    "memoryGiBHour": 0.004,
+    "storage": {
+      "standard": 0.06,
+      "ssd": 0.12
+    }
+  },
+  "k8s": {
+    "eks": {
+      "cpuCoreHour": 0.04048,
+      "memoryGiBHour": 0.004445,
+      "storage": {
+        "gp3": 0.08,
+        "io2": 0.125
+      }
+    },
+    "gke": {
+      "cpuCoreHour": 0.0445,
+      "memoryGiBHour": 0.0049225,
+      "storage": {
+        "standard-rwo": 0.1,
+        "premium-rwo": 0.17
+      }
+    },
+    "aks": {
+      "cpuCoreHour": 0.048,
+      "memoryGiBHour": 0.006,
+      "storage": {
+        "managed-csi": 0.075,
+        "managed-csi-premium": 0.15
+      }
+    },
+    "k8s": {
+      "cpuCoreHour": 0.04,
+      "memoryGiBHour": 0.005,
+      "storage": {
+        "standard": 0.08
+      }
+    }
+  }
+}

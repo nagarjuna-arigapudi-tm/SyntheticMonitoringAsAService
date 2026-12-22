@@ -1,0 +1,92 @@
+# synmon-aas orchestrator on Azure Kubernetes Service (PRIMARY site).
+# For the DR site copy to a paired region with SYNMON_SITE=dr.
+#
+# Prerequisites (deploy/cloud/azure/setup.sh creates them):
+#   - AKS with OIDC issuer + Workload Identity, Entra ID integration with
+#     Azure RBAC, --network-policy cilium (or azure), app routing add-on
+#   - User-assigned managed identities federated with the two KSAs:
+#       synmon-orchestrator: Entra admin/role on Azure Database for PostgreSQL
+#                            (or "Cosmos DB Built-in Data Contributor"),
+#                            Key Vault Crypto User (unwrap) + Secrets User
+#       synmon-api:          the same + "Azure Kubernetes Service Cluster User
+#                            Role" and an RBAC role in the target clusters
+#   - Secrets synmon-orchestrator / synmon-center-ca / liaison TLS (see aws overlay notes)
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: synmon
+resources:
+  - ../../base
+configMapGenerator:
+  - name: synmon-config
+    behavior: merge
+    literals:
+      - SYNMON_SITE=primary
+      - AZURE_TENANT_ID=00000000-0000-0000-0000-000000000000
+      - SYNMON_SELF_RESOURCE_KIND=aks
+      # Azure Database for PostgreSQL flexible server with Entra ID auth ...
+      - SYNMON_STORE=postgres
+      - SYNMON_DB_AUTH=azure-ad
+      # ... or Cosmos DB for NoSQL:
+      # - SYNMON_STORE=cosmos
+      # - SYNMON_COSMOS_ENDPOINT=https://synmon-prod.documents.azure.com
+      - SYNMON_MASTER_KEY_KMS=azure-kv:https://synmon-prod-kv.vault.azure.net/keys/synmon-master
+      - SYNMON_OIDC_ISSUER=https://login.microsoftonline.com/00000000-0000-0000-0000-000000000000/v2.0
+      - SYNMON_OIDC_AUDIENCE=11111111-1111-1111-1111-111111111111   # app (client) id: the UI's ID tokens carry it as aud
+      # Roles as app roles of the Entra app registration (values below), so
+      # the token carries names, not group object ids. See docs/TENANCY.md.
+      - SYNMON_OIDC_GROUP_CLAIM=roles
+      - SYNMON_OIDC_ADMIN_GROUP=synthetic_monitoring_app_owner
+      # The ORG: an optional claim or directory extension mapped into the token.
+      - SYNMON_TENANT_ORG_CLAIM=org
+      - SYNMON_CENTER_CONTROLLERS=https://liaison-a.synmon.example.com,https://liaison-b.synmon.example.com
+      - SYNMON_CENTER_IMAGE=synmonprod.azurecr.io/synmon/monitoring-center:0.3.0
+      - SYNMON_DEPLOY_ALLOWED_TARGETS=.azmk8s.io
+images:
+  - name: synmon-orchestrator
+    newName: synmonprod.azurecr.io/synmon/orchestrator
+    newTag: 0.3.0
+  - name: synmon-ui
+    newName: synmonprod.azurecr.io/synmon/ui
+    newTag: 0.3.0
+patches:
+  - target: {kind: ServiceAccount, name: synmon-orchestrator}
+    patch: |-
+      - op: add
+        path: /metadata/annotations
+        value: {azure.workload.identity/client-id: 11111111-1111-1111-1111-111111111111}
+  - target: {kind: ServiceAccount, name: synmon-api}
+    patch: |-
+      - op: add
+        path: /metadata/annotations
+        value: {azure.workload.identity/client-id: 22222222-2222-2222-2222-222222222222}
+  # Azure Workload Identity injects the federated token only into pods with this label.
+  - target: {kind: Deployment, labelSelector: "synmon/service"}
+    patch: |-
+      - op: add
+        path: /spec/template/metadata/labels/azure.workload.identity~1use
+        value: "true"
+  # UI: AKS application routing (managed NGINX) with a Key Vault certificate
+  # and a source allow-list.
+  - target: {kind: Ingress, name: synmon-ui}
+    patch: |-
+      - op: add
+        path: /metadata/annotations
+        value:
+          kubernetes.azure.com/tls-cert-keyvault-uri: https://synmon-prod-kv.vault.azure.net/certificates/synmon-ui
+          nginx.ingress.kubernetes.io/whitelist-source-range: 203.0.113.0/24
+          nginx.ingress.kubernetes.io/force-ssl-redirect: "true"
+      - op: add
+        path: /spec/ingressClassName
+        value: webapprouting.kubernetes.azure.com
+      - op: add
+        path: /spec/tls
+        value: [{hosts: [synmon.example.com], secretName: keyvault-synmon-ui}]
+  # Liaison: Standard Load Balancer, TCP health probe (mTLS ends in the pod).
+  - target: {kind: Service, name: synmon-liaison-.*-public}
+    patch: |-
+      - op: add
+        path: /metadata/annotations
+        value: {service.beta.kubernetes.io/azure-load-balancer-health-probe-protocol: tcp}
+      - op: replace
+        path: /spec/loadBalancerSourceRanges
+        value: [198.51.100.0/24]

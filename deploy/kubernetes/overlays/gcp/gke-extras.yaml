@@ -1,0 +1,19 @@
+apiVersion: networking.gke.io/v1
+kind: ManagedCertificate
+metadata: {name: synmon-ui}
+spec: {domains: [synmon.example.com]}
+---
+apiVersion: networking.gke.io/v1beta1
+kind: FrontendConfig
+metadata: {name: synmon-ui}
+spec:
+  redirectToHttps: {enabled: true}
+  sslPolicy: synmon-modern-tls   # gcloud compute ssl-policies create synmon-modern-tls --profile MODERN --min-tls-version 1.2
+---
+apiVersion: cloud.google.com/v1
+kind: BackendConfig
+metadata: {name: synmon-ui}
+spec:
+  securityPolicy: {name: synmon-allowlist}   # Cloud Armor policy with your source ranges
+  healthCheck: {requestPath: /, port: 8080, type: HTTP}
+  # iap: {enabled: true, oauthclientCredentials: {secretName: synmon-iap}}

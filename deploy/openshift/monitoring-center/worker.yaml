@@ -1,0 +1,60 @@
+# A monitoring center on OpenShift / Kubernetes. Deploy one per data center.
+#   oc create secret generic synmon-center --from-literal=SYNMON_SHARED_KEY=<key from UI> \
+#      --from-file=tls.crt=center-<name>.crt --from-file=tls.key=center-<name>.key --from-file=ca.crt=ca.crt
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: synmon-center}
+data:
+  SYNMON_CONFIG_VERSION: "2"   # release n accepts n and n-1 (docs/VERSIONING.md)
+  SYNMON_CENTER: mumbai-dc1
+  # Every liaison instance of both sites; the worker uses whichever is active.
+  SYNMON_CONTROLLERS: >-
+    https://synmon-liaison-a-synmon.apps.primary.example.com,https://synmon-liaison-b-synmon.apps.primary.example.com,https://synmon-liaison-a-synmon.apps.dr.example.com,https://synmon-liaison-b-synmon.apps.dr.example.com
+  SYNMON_CAPACITY: "4"
+  SYNMON_KINDS: api,ui
+  SYNMON_RESOURCE_KIND: ose
+  SYNMON_RESOURCE: '{"cpu":1,"memoryGiB":2,"replicas":1}'
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: synmon-worker
+  labels: {app.kubernetes.io/name: synmon-worker, app.kubernetes.io/part-of: synmon-aas}
+spec:
+  replicas: 3
+  selector: {matchLabels: {app.kubernetes.io/name: synmon-worker}}
+  template:
+    metadata:
+      labels: {app.kubernetes.io/name: synmon-worker, app.kubernetes.io/part-of: synmon-aas}
+      annotations: {prometheus.io/scrape: "true", prometheus.io/port: "9090"}
+    spec:
+      securityContext: {runAsNonRoot: true, seccompProfile: {type: RuntimeDefault}}
+      terminationGracePeriodSeconds: 60
+      containers:
+        - name: worker
+          image: synmon-monitoring-center:0.3.0
+          envFrom: [{configMapRef: {name: synmon-center}}]
+          env:
+            - name: SYNMON_WORKER_ID
+              valueFrom: {fieldRef: {fieldPath: metadata.name}}
+            - name: SYNMON_SHARED_KEY
+              valueFrom: {secretKeyRef: {name: synmon-center, key: SYNMON_SHARED_KEY}}
+            - {name: SYNMON_TLS_CERT, value: /certs/tls.crt}
+            - {name: SYNMON_TLS_KEY, value: /certs/tls.key}
+            - {name: SYNMON_CA, value: /certs/ca.crt}
+            - {name: SYNMON_SHUTDOWN_GRACE_MS, value: "45000"}
+          ports: [{containerPort: 9090, name: metrics}]
+          resources:
+            requests: {cpu: "1", memory: 2Gi}   # keep in step with SYNMON_RESOURCE for cost tracking
+            limits: {memory: 3Gi}
+          readinessProbe: {httpGet: {path: /readyz, port: 9090}, periodSeconds: 10, failureThreshold: 9}
+          livenessProbe: {httpGet: {path: /healthz, port: 9090}, periodSeconds: 15}
+          securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
+          volumeMounts:
+            - {name: certs, mountPath: /certs, readOnly: true}
+            - {name: shm, mountPath: /dev/shm}
+      volumes:
+        - name: certs
+          secret: {secretName: synmon-center}
+        - name: shm
+          emptyDir: {medium: Memory, sizeLimit: 512Mi}
